@@ -76,12 +76,21 @@ set -euo pipefail
 THRESHOLD_MINUTES="${1:-60}"
 STATE=/var/lib/devbox-idle
 
-sessions="$(who | wc -l)"
-execs="$(docker ps -q 2>/dev/null | xargs -r -I{} docker top {} -o pid 2>/dev/null | grep -c . || true)"
+# `who` only sees what registers in utmp, which Session Manager does not: on
+# an SSM-only host (no ingress, which is how these are launched) it is always
+# empty, and on its own it would let the timer stop the box out from under
+# someone sitting at a devbox shell. The agent forks one ssm-session-worker
+# per interactive session, so count those too. ssm-document-worker is
+# deliberately NOT counted -- a RunShellScript is automation, not a person.
+# A `docker exec` needs no check of its own: it is always nested inside one of
+# these two. (Counting container processes cannot work anyway -- the box runs
+# `sleep infinity`, so it is never zero.)
+logins="$(who | wc -l)"
+sessions="$(pgrep -c -f ssm-session-worker || true)"
 load="$(awk '{print int($1 * 100)}' /proc/loadavg)"
 
-# Busy if someone is logged in, or the machine is doing real work.
-if [ "$sessions" -gt 0 ] || [ "$load" -gt 50 ]; then
+# Busy if someone is attached, or the machine is doing real work.
+if [ "$logins" -gt 0 ] || [ "${sessions:-0}" -gt 0 ] || [ "$load" -gt 50 ]; then
   rm -f "$STATE"
   exit 0
 fi
