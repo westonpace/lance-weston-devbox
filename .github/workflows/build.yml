@@ -5,18 +5,14 @@ on:
     branches: [main]
     paths:
       - Dockerfile
-      - Dockerfile.runner
       - .dockerignore
       - scripts/entrypoint.sh
-      - scripts/runner-entrypoint.sh
       - .github/workflows/build.yml
   pull_request:
     paths:
       - Dockerfile
-      - Dockerfile.runner
       - .dockerignore
       - scripts/entrypoint.sh
-      - scripts/runner-entrypoint.sh
       - .github/workflows/build.yml
   workflow_dispatch:
 
@@ -31,8 +27,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
@@ -88,69 +82,8 @@ jobs:
             buf --version
             docker --version
             claude --version
-            claude self-hosted-runner --help | grep -q -- --environment-secret-file
             mbx --version
             mbx doctor
             test "$(command -v cargo)" = /home/lance/.local/share/mbx/bin/cargo
             mbx settings get linker.default | grep -q "^mold@"
           '
-
-  # The runner image is a thin layer over the dev image, so it is a second job
-  # rather than a second build: it starts FROM the digest the job above just
-  # pushed, which keeps a :runner tag naming an exact dev image. Only on a real
-  # push -- a pull_request build pushes nothing for this to layer on.
-  runner:
-    runs-on: ubuntu-24.04
-    needs: build
-    if: github.event_name != 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=runner,enable={{is_default_branch}}
-            type=sha,format=short,prefix=runner-
-
-      - uses: docker/build-push-action@v6
-        id: build
-        with:
-          context: .
-          file: Dockerfile.runner
-          build-args: |
-            BASE_IMAGE=ghcr.io/${{ github.repository }}@${{ needs.build.outputs.digest }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-
-      - name: Smoke test the runner image
-        run: |
-          image="ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}"
-
-          # The runner is reachable and the toolchain came along for the ride.
-          docker run --rm --entrypoint claude "$image" self-hosted-runner --help \
-            | grep -q -- --environment-secret-file
-          docker run --rm --entrypoint bash "$image" -lc 'cargo --version && uv --version'
-
-          # Sessions must not run as root, and must not land in /workspace.
-          test "$(docker run --rm --entrypoint id "$image" -un)" = lance
-          test "$(docker run --rm --entrypoint printenv "$image" SELF_HOSTED_RUNNER_BASE_DIR)" = /runner
-
-          # No secret -> refuse, with a message that says what to do.
-          out="$(docker run --rm "$image" 2>&1 && echo UNEXPECTED_SUCCESS || true)"
-          echo "$out" | grep -q 'no environment secret'
-
-          # And refuse the dangerous base dir even if something sets it.
-          out="$(docker run --rm -e SELF_HOSTED_RUNNER_BASE_DIR=/workspace "$image" 2>&1 \
-                 && echo UNEXPECTED_SUCCESS || true)"
-          echo "$out" | grep -q 'refusing to start with base dir'

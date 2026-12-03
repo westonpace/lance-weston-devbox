@@ -27,9 +27,7 @@ ARG MBX_VERSION=1.30.0
 # image build time, into the shared cache volume. It must be an exact version;
 # mbx rejects `latest`.
 ARG MOLD_VERSION=3.0.0
-# Claude Code. 2.1.224 is the floor for the `self-hosted-runner` subcommand;
-# below it the command silently prints general help instead. Build with
-# --build-arg CLAUDE_CODE_VERSION="$(curl -fsSL \
+# Claude Code. Build with --build-arg CLAUDE_CODE_VERSION="$(curl -fsSL \
 #   https://downloads.claude.ai/claude-code-releases/stable)" to move it.
 ARG CLAUDE_CODE_VERSION=2.1.331
 
@@ -170,8 +168,7 @@ RUN set -eux; \
       | sha256sum --check --strict -; \
     install -m 0755 claude /usr/local/bin/claude; \
     cd /; rm -rf "$tmp"; \
-    claude --version; \
-    claude self-hosted-runner --help | grep -q -- --environment-secret-file
+    claude --version
 
 # The pin above is the point: let the binary update itself and an image digest
 # would stop naming an exact Claude Code. It could not update in place anyway,

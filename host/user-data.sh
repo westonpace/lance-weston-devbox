@@ -133,19 +133,10 @@ STATE=/run/devbox-idle
 # `sleep infinity`, so it is never zero.)
 logins="$(who | wc -l)"
 sessions="$(pgrep -c -f ssm-session-worker || true)"
-# A self-hosted environment runner waiting for work looks exactly like an idle
-# machine: nobody attached, almost no load. Stopping the host under it would
-# take the environment offline, and a queued session cannot start a stopped
-# instance. Container processes are visible in the host's PID namespace, so
-# this sees a runner running in Docker. NOTE: while a runner is up the host
-# therefore never auto-stops -- stop the runner to get auto-stop back, or run
-# the on-demand orchestrator, which starts runners as sessions queue.
-runner="$(pgrep -c -f 'self-hosted-runner' || true)"
 load="$(awk '{print int($1 * 100)}' /proc/loadavg)"
 
-# Busy if someone is attached, a runner is up, or the machine is doing work.
-if [ "$logins" -gt 0 ] || [ "${sessions:-0}" -gt 0 ] \
-   || [ "${runner:-0}" -gt 0 ] || [ "$load" -gt 50 ]; then
+# Busy if someone is attached, or the machine is doing real work.
+if [ "$logins" -gt 0 ] || [ "${sessions:-0}" -gt 0 ] || [ "$load" -gt 50 ]; then
   rm -f "$STATE"
   exit 0
 fi

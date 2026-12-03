@@ -14,9 +14,6 @@ Dockerfile                   the environment
 compose.yml                  how a box runs (mounts, caches, networking)
 scripts/devbox               build / push / up / shell / down
 scripts/entrypoint.sh        reconciles the Docker socket GID, drops privileges
-Dockerfile.runner            the same environment, as a Claude Code runner
-compose.runner.yml           how a runner runs
-scripts/runner-entrypoint.sh supplies the secret, refuses a dangerous base dir
 host/user-data.sh            EC2 Launch Template user data for the host
 .devcontainer/               VS Code / Dev Containers attach
 .github/workflows/build.yml  builds and pushes to ghcr.io on every push to main
@@ -260,65 +257,6 @@ A fresh box can warm its store from a lockfile before building anything:
 ```bash
 mbx prefetch build --workspace
 ```
-
-## Running sessions on the box
-
-The same environment ships a second way: as a runner for a [self-hosted
-environment](https://code.claude.com/docs/en/self-hosted-environments), so
-Claude Code cloud sessions execute here instead of on Anthropic's
-infrastructure. One image for interactive work, one that comes up and connects.
-
-[`Dockerfile.runner`](Dockerfile.runner) is a thin layer over the dev image
-rather than a build of its own, which is the whole argument for a custom runner
-image: a session starts with the toolchains and a warm mbx cache already in
-place, instead of compiling from cold.
-
-Prerequisites are organizational: self-hosted environments are a public beta on
-Team and Enterprise plans, an Owner has to turn on **Allow self-hosted
-environments** on the [Cloud environments
-page](https://claude.ai/admin-settings/cloud-environments), and creating an
-environment there gives you an environment key, shown once. Put it in a file
-and start the runner:
-
-```bash
-(umask 077 && cat > environment-secret)
-```
-
-```bash
-docker compose -f compose.runner.yml up -d
-```
-
-It registers, polls, and appears on that page as **Healthy**; start a session at
-claude.ai/code and pick the environment. `RUNNER_NAME`, `RUNNER_CAPACITY` and
-`RUNNER_IMAGE` are per-invocation like everything else here.
-
-What the runner deliberately does *not* get, both unlike the dev box:
-
-- **The Docker socket.** A session is Claude running with tools, and the socket
-  is the host's daemon: a session could start privileged containers, read every
-  other container, and reach the host filesystem — including your own box. The
-  price is that a session cannot run `make integtest`, which starts LocalStack.
-- **Host networking.** Nothing in a session needs the host's ports, and keeping
-  runners off it means several can run at once.
-
-It does share the caches, including the mbx volume, with its own
-`targets/$RUNNER_NAME` subtree so it never shares a managed target directory
-with a box.
-
-Two things worth knowing before you leave one running:
-
-- **The host stops auto-stopping.** A runner waiting for work looks exactly like
-  an idle machine, so the idle timer counts a live runner as busy — otherwise it
-  would take the environment offline, and a queued session cannot start a
-  stopped instance. An always-connected runner and an idle auto-stop are
-  mutually exclusive; the [on-demand
-  orchestrator](https://code.claude.com/docs/en/self-hosted-environments-configuration#on-demand-runners),
-  which starts runners as sessions queue, is how you get both.
-- **A runner serves one owner at a time**, locking to the owner of its first
-  session. The minimum fleet size is the number of people you expect to be
-  running sessions at once. `compose.runner.yml` keeps its checkouts in a volume
-  across restarts, which is right for a single owner and wrong for a shared
-  environment — give each runner a fresh base directory before sharing one.
 
 ## The EC2 host
 
