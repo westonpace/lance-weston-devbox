@@ -1,3 +1,4 @@
 .env
 compose.override.yml
 workspace/
+environment-secret

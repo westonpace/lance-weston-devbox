@@ -1,0 +1,78 @@
+# The runner, as its own compose project so it starts, stops and scales
+# independently of the dev box:
+#   docker compose -f compose.runner.yml up -d
+name: ${RUNNER_NAME:-lance-runner}
+
+services:
+  runner:
+    image: ${RUNNER_IMAGE:-ghcr.io/westonpace/lance-weston-devbox:runner}
+    container_name: ${RUNNER_NAME:-lance-runner}
+    hostname: ${RUNNER_NAME:-lance-runner}
+    init: true
+
+    # The runner exits by design once it has no session left to run, so that an
+    # orchestrator can bring it back. Here that orchestrator is Docker.
+    restart: unless-stopped
+
+    # No host networking and NO /var/run/docker.sock, unlike the dev box. A
+    # session is Claude running with tools; the socket is the host daemon, so
+    # mounting it would let a session start privileged containers, read every
+    # other container, and reach the host filesystem -- including your own box.
+    # The cost is that `make integtest` cannot start LocalStack in a session.
+
+    volumes:
+      # The environment key, shown once when the environment is created.
+      - ${RUNNER_SECRET_FILE:-./environment-secret}:/run/secrets/environment-secret:ro
+      # Checkouts. Deliberately NOT the dev box's /workspace: the runner resets
+      # and deletes inside its base dir.
+      - runner-work:/runner
+      # The same shared caches the dev box uses -- the point of a custom runner
+      # image is that a session does not start from a cold compiler.
+      - cargo-registry:/home/lance/.cargo/registry
+      - cargo-git:/home/lance/.cargo/git
+      - maven:/home/lance/.m2
+      - uv-cache:/home/lance/.cache/uv
+      - mbx:/home/lance/.mbx
+
+    environment:
+      # Its own target subtree inside the shared mbx volume, so it never shares
+      # a managed target directory with a box. Store and targets stay in one
+      # mount, which is what lets a restore hard-link instead of copy.
+      - MBX_CACHE_DIR=/home/lance/.mbx/store
+      - MBX_TARGET_ROOT=/home/lance/.mbx/targets/${RUNNER_NAME:-lance-runner}
+      - MBX_GC_MAX_TOTAL_SIZE=${MBX_GC_MAX_TOTAL_SIZE:-50GiB}
+      - MBX_LINKER
+      - MBX_REMOTE_URL
+      - MBX_REMOTE_NAMESPACE=${MBX_REMOTE_NAMESPACE:-lance}
+      - MBX_REMOTE_TRUST_WRITES=${MBX_REMOTE_TRUST_WRITES:-true}
+      - MBX_REMOTE_MODE
+      - MBX_REMOTE_S3_REGION
+      - MBX_REMOTE_S3_ENDPOINT
+      - AWS_REGION
+      - CARGO_BUILD_JOBS
+
+      # Shown beside the runner in the console; the default is the hostname.
+      - SELF_HOSTED_RUNNER_CLIENT_LABEL=${RUNNER_NAME:-lance-runner}
+      # Let a turn in flight finish before the runner takes SIGTERM, so a
+      # `docker compose down` does not discard a session mid-answer.
+      - SELF_HOSTED_RUNNER_DRAIN_WAIT_MS=${RUNNER_DRAIN_WAIT_MS:-120000}
+
+    # --capacity is the one setting with no environment variable, so it is an
+    # argument. One session at a time; raising it has a single runner serve
+    # several of one owner's sessions off one disk.
+    command: ["--capacity", "${RUNNER_CAPACITY:-1}"]
+
+volumes:
+  # The dev box's caches, by their fixed names, so both share one copy.
+  cargo-registry:
+    name: lance-devbox-cargo-registry
+  cargo-git:
+    name: lance-devbox-cargo-git
+  maven:
+    name: lance-devbox-maven
+  uv-cache:
+    name: lance-devbox-uv-cache
+  mbx:
+    name: lance-devbox-mbx
+  runner-work:
+    name: ${RUNNER_NAME:-lance-runner}-work

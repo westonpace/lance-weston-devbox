@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1.9
+#
+# Self-hosted environment runner for https://code.claude.com/docs/en/self-hosted-environments
+#
+# A thin layer over the dev image rather than a separate build. Everything a
+# session needs to be useful -- the Rust, Java and Python toolchains, the mbx
+# cache, and Claude Code itself -- is already in there, which is the whole
+# argument for a custom runner image: sessions start ready to build. This adds
+# only the entrypoint and the two settings that must not be left at default.
+#
+# Pass the base by digest in CI so a runner tag names an exact dev image:
+#   docker build -f Dockerfile.runner \
+#     --build-arg BASE_IMAGE=ghcr.io/westonpace/lance-weston-devbox@sha256:... .
+ARG BASE_IMAGE=ghcr.io/westonpace/lance-weston-devbox:latest
+FROM ${BASE_IMAGE}
+
+# Not inherited from the base stage; it only has to match the user created there.
+ARG USERNAME=lance
+
+USER root
+RUN mkdir -p /runner && chown "${USERNAME}:${USERNAME}" /runner
+COPY scripts/runner-entrypoint.sh /usr/local/bin/runner-entrypoint.sh
+RUN chmod +x /usr/local/bin/runner-entrypoint.sh
+
+# --base-dir defaults to /workspace, the dev image's bind-mounted checkout, and
+# the runner resets and deletes inside its base dir. Point it elsewhere here so
+# the dangerous default never applies, and have the entrypoint refuse it too.
+ENV SELF_HOSTED_RUNNER_BASE_DIR=/runner
+# Give sessions the Claude git identity and Anthropic's commit signing, instead
+# of requiring this image to carry one.
+ENV SELF_HOSTED_RUNNER_CONFIGURE_GIT=1
+# Do not leave one session's transcript, staged uploads and working directory
+# readable by the next session this base dir serves.
+ENV SELF_HOSTED_RUNNER_REMOVE_SESSION_STATE=1
+
+# Sessions run as this user. The base image ends as root for its socket-GID
+# entrypoint; the runner mounts no socket and needs no privileges.
+USER ${USERNAME}
+WORKDIR /runner
+ENTRYPOINT ["/usr/local/bin/runner-entrypoint.sh"]
