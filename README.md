@@ -13,7 +13,7 @@ works on a laptop.
 Dockerfile                   the environment
 compose.yml                  how a box runs (mounts, caches, networking)
 scripts/devbox               build / push / up / shell / down
-scripts/entrypoint.sh        reconciles the Docker socket GID, drops privileges
+scripts/entrypoint.sh        Docker socket GID, sshd, the Rex server, privileges
 host/user-data.sh            EC2 Launch Template user data for the host
 .devcontainer/               VS Code / Dev Containers attach
 .github/workflows/build.yml  builds and pushes to ghcr.io on every push to main
@@ -66,6 +66,7 @@ checkout survive it.
 | Protos | `buf` |
 | Docker | client + compose plugin, pointed at the host's socket |
 | Claude Code | pinned (`CLAUDE_CODE_VERSION`), at `/usr/local/bin/claude`. A single static binary, no Node.js. Auto-update is off so an image digest names an exact version |
+| Rex | pinned (`REX_VERSION`/`REX_COMMIT`), at `/usr/local/bin/rex`. The server the box runs and the CLI tasks arrive through. See [Submitting tasks](#submitting-tasks-to-the-box) |
 
 The Rust version, the JDK set, the default JDK and the Claude Code version are
 build args:
@@ -118,6 +119,9 @@ What is shared and what is not:
   volume. Give each box its own checkout. Disk, not CPU, is what this costs
   you — the workspace has three separate Cargo trees (root, `python/`,
   `java/lance-jni/`), each tens of GB with tests and benches built.
+- **Per box, and it will collide**: `DEVBOX_SSH_PORT`. Host networking means
+  the container's sshd binds a host port, so the second box needs a port of its
+  own — and only the first one will start sshd if they share one.
 
 Consider capping `CARGO_BUILD_JOBS` once several boxes build at once, so
 parallel rustc link steps do not race for RAM.
@@ -258,6 +262,58 @@ A fresh box can warm its store from a lockfile before building anything:
 mbx prefetch build --workspace
 ```
 
+## Submitting tasks to the box
+
+The box runs a [Rex](https://www.superlogical.com/rex) server and an sshd of
+its own, so a Claude task can be handed to it from anywhere and keep running
+after you disconnect. Workers report back through GitHub, so nothing here
+depends on reading a pane afterwards.
+
+Install Rex on the machine you submit from — only the CLI is needed, and it is
+in the same package:
+
+```bash
+curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --user
+```
+
+Authorize yourself, then bring the box up:
+
+```bash
+cat ~/.ssh/id_ed25519.pub >> ssh/authorized_keys && scripts/devbox up
+```
+
+`devbox up` says whether sshd came up and on which port. Then, from your
+machine:
+
+```bash
+rex -S ssh://lance@<host>:2222 run --label nulls --cwd /workspace/lance -- claude -p "fix the null handling in take()"
+```
+
+That returns a block ID immediately and the task runs on. `rex ls` shows the
+box's sessions, `rex capture -b nulls` prints a block's screen and scrollback,
+`rex wait <target>` blocks until one ends, and `--wait` on `run` does both at
+once. Every command takes `--json`.
+
+Worth knowing:
+
+- **The port is a host port.** The box uses `network_mode: host`, so the
+  container's sshd binds the host's port directly — which is why it is 2222 and
+  not 22, and why a second box needs a second `DEVBOX_SSH_PORT`. It is also the
+  port the [security group](#ssh-ingress) has to allow.
+- **Keys only.** Passwords and root logins are off, and `ssh/authorized_keys`
+  (git-ignored) is the whole access list. An empty file means no sshd at all,
+  which is the default until you put a key in it.
+- **Sessions do not survive `devbox down`.** `$HOME` is the container's
+  writable layer by design, and the Rex server's state lives there. `stop` and
+  `start` are fine; `down` is a clean slate. The ssh host key is kept in a
+  volume, so the fingerprint survives either way.
+- **Rex has no Linux GUI client yet** — Linux ships the server and the CLI.
+  Submitting, listing and capturing are all CLI, so none of that needs the app;
+  the Mac and iOS clients are what attach to a session and watch it work.
+- **Claude reports its own status.** Claude Code emits OSC 7501, so a session
+  that is blocked on a permission prompt shows up as blocked rather than as a
+  pane you have to go read.
+
 ## The EC2 host
 
 Keep the host dumb: a stock Ubuntu 24.04 AMI plus
@@ -304,6 +360,15 @@ counts. An automated `RunShellScript` is deliberately not counted, and a
 `docker exec` needs no check of its own because it is always nested inside an
 SSH login or an SSM session.
 
+A submitted task counts as busy too, and needs a check of its own: it outlives
+the client that sent it, an ssh login into the *container* has its own utmp,
+and Claude spends most of a task waiting on the API rather than loading the
+machine — so all three checks above read idle while real work is running. The
+timer counts `claude` processes instead, which the host can see because
+container processes share its PID namespace. The Rex server is deliberately
+*not* counted: it is up whenever the box is, so counting it would mean the host
+never auto-stopped again.
+
 One consequence: a session that dies abruptly rather than exiting cleanly
 (a dropped laptop, a broken pipe) stays `Active` as far as Session Manager is
 concerned, and its worker lives on, so the box keeps itself awake until SSM's
@@ -315,6 +380,37 @@ id does it:
 ```bash
 aws ssm describe-sessions --state Active --query 'Sessions[].SessionId'
 ```
+
+### SSH ingress
+
+These hosts are launched with no inbound rules — everything goes through
+Session Manager — so the security group has to allow the box's ssh port before
+a task can be submitted to it. Authorize your own address, not the world:
+sshd here takes keys only, but a port nobody else can reach is still the
+cheaper half of that.
+
+```bash
+aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --query 'Reservations[].Instances[].SecurityGroups[].GroupId' --output text
+```
+
+```bash
+aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --ip-permissions "IpProtocol=tcp,FromPort=2222,ToPort=2222,IpRanges=[{CidrIp=$(curl -fsS https://checkip.amazonaws.com)/32,Description=devbox-ssh}]"
+```
+
+Re-run it when your address changes, and revoke the old one with
+`revoke-security-group-ingress`.
+
+There is also the option of opening nothing at all. Session Manager forwards a
+port without any ingress rule, which keeps the host exactly as reachable as it
+is today:
+
+```bash
+aws ssm start-session --target "$INSTANCE_ID" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["2222"],"localPortNumber":["2222"]}'
+```
+
+Tasks then go to `rex -S ssh://lance@127.0.0.1:2222` while that session is up.
+It costs a foreground process on your machine, which is the trade against an
+open port.
 
 ### GHCR credentials
 

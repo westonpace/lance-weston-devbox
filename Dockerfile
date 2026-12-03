@@ -30,6 +30,18 @@ ARG MOLD_VERSION=3.0.0
 # Claude Code. Build with --build-arg CLAUDE_CODE_VERSION="$(curl -fsSL \
 #   https://downloads.claude.ai/claude-code-releases/stable)" to move it.
 ARG CLAUDE_CODE_VERSION=2.1.331
+# Rex (https://www.superlogical.com/rex): the terminal server that Claude tasks
+# are submitted into. Download URLs are keyed by the release commit, not the
+# version, and per-version metadata sits behind a login, so the commit and both
+# checksums are pinned here alongside the version. To move the pin:
+#   curl -fsSL https://blob.superlogical.com/api/releases/rex/stable | jq \
+#     '{version, commit, linux: [.artifacts[]
+#        | select(.filename | test("^rex-linux-(amd64|arm64)\\.tar\\.gz$"))
+#        | {filename, sha256}]}'
+ARG REX_VERSION=1.0.1
+ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
+ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -59,6 +71,7 @@ RUN apt-get update \
       lld \
       make \
       openssh-client \
+      openssh-server \
       pkg-config \
       protobuf-compiler \
       python3 \
@@ -175,6 +188,24 @@ RUN set -eux; \
 # since /usr/local/bin is root-owned and the box runs as ${USERNAME}.
 ENV DISABLE_AUTOUPDATER=1
 
+# --- rex --------------------------------------------------------------------
+# A single static binary, same shape as Claude Code above. Not the apt repo:
+# that tracks a channel, and an image digest should name an exact Rex. The
+# archive holds just `rex`, which is both the CLI and the server.
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=amd64; sha="${REX_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sha="${REX_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture for rex" >&2; exit 1 ;; \
+    esac; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL -o "${tmp}/rex.tar.gz" \
+      "https://blob.superlogical.com/download/rex/stable/${REX_COMMIT}/rex-linux-${arch}.tar.gz"; \
+    echo "${sha}  ${tmp}/rex.tar.gz" | sha256sum --check --strict -; \
+    tar -xzf "${tmp}/rex.tar.gz" -C /usr/local/bin rex; \
+    rm -rf "${tmp}"; \
+    rex version | grep -q "^rex ${REX_VERSION}$"
+
 # --- unprivileged user ------------------------------------------------------
 # Ubuntu 24.04 ships a default `ubuntu` account at uid 1000; reclaim it so the
 # bind-mounted workspace is owned by the same uid as the host user.
@@ -251,6 +282,43 @@ COPY scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh \
  && mkdir -p /workspace \
  && chown "${USER_UID}:${USER_GID}" /workspace
+
+# Where the Rex server puts its socket. Exported so `docker exec` lands on the
+# same server the ssh clients reach; ssh sessions get it from /etc/environment,
+# which the entrypoint writes (sshd does not pass its own environment on).
+ENV XDG_RUNTIME_DIR=/run/user/${USER_UID}
+
+# --- ssh --------------------------------------------------------------------
+# A task is submitted with `rex -S ssh://...`, which runs the client's own ssh
+# and then runs `rex` on this side -- so the box needs an sshd of its own. The
+# port is a runtime decision (host networking makes it a HOST port, and 22 is
+# the host's own sshd), so the entrypoint passes it; the rest lives here.
+#
+# Host keys go in a directory compose backs with a volume. The default
+# /etc/ssh/ssh_host_* sit in the writable layer, so every `devbox down` or
+# image bump would hand the client a new fingerprint and a scary warning.
+#
+# Keys only, no passwords, no root. `usermod -p '*'` leaves the account with no
+# usable password rather than the `!` useradd writes, which some PAM stacks
+# read as a locked account and refuse even for a key. And pam_loginuid cannot
+# write /proc/self/loginuid in every container runtime; as `required`, that
+# failure rejects the login itself.
+RUN set -eux; \
+    mkdir -p /etc/ssh/devbox-host-keys; \
+    usermod -p '*' "${USERNAME}"; \
+    printf '%s\n' \
+      '# Managed by the devbox image; see Dockerfile.' \
+      'PermitRootLogin no' \
+      'PasswordAuthentication no' \
+      'KbdInteractiveAuthentication no' \
+      'PubkeyAuthentication yes' \
+      "AllowUsers ${USERNAME}" \
+      'X11Forwarding no' \
+      'PrintMotd no' \
+      'HostKey /etc/ssh/devbox-host-keys/ssh_host_ed25519_key' \
+      > /etc/ssh/sshd_config.d/10-devbox.conf; \
+    sed -i 's/^session\s*required\s*pam_loginuid.so/session optional pam_loginuid.so/' \
+      /etc/pam.d/sshd
 
 ENV DEVBOX_USER=${USERNAME}
 WORKDIR /workspace

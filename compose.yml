@@ -18,6 +18,14 @@ services:
 
     volumes:
       - ${DEVBOX_WORKSPACE:-./workspace}:/workspace
+      # Who may ssh in and submit Rex tasks. Read-only: the entrypoint copies
+      # it to ~/.ssh/authorized_keys with the ownership sshd insists on, so the
+      # file on the host can be owned by anyone. `devbox up` creates it empty,
+      # and an empty file means no sshd at all.
+      - ${DEVBOX_SSH_AUTHORIZED_KEYS:-./ssh/authorized_keys}:/run/devbox/authorized_keys:ro
+      # Per box, not shared: each box is a distinct ssh host on its own port,
+      # and this is what keeps its fingerprint stable across `devbox down`.
+      - ssh-host-keys:/etc/ssh/devbox-host-keys
       # Sibling containers (LocalStack), not Docker-in-Docker.
       - /var/run/docker.sock:/var/run/docker.sock
       # Shared across every box: all are safe under concurrent access.
@@ -44,6 +52,12 @@ services:
       # CARGO_BUILD_JOBS: cap it when several boxes build at once, or rustc
       # link steps race each other for RAM.
       - CARGO_BUILD_JOBS
+
+      # --- ssh / rex --------------------------------------------------------
+      # Host networking means this is a HOST port: 22 is the host's own sshd,
+      # and a second box needs a second port. It is also the port the security
+      # group has to allow.
+      - DEVBOX_SSH_PORT=${DEVBOX_SSH_PORT:-2222}
 
       # --- rust build cache (mr boxington) ---------------------------------
       # The action store is shared by every box; that is the whole point.
@@ -88,6 +102,10 @@ services:
     # cycle; `devbox down` is the deliberate "give me a clean home" button.
 
 volumes:
+  # No explicit `name:` unlike the shared caches below -- host keys are per
+  # box, so the compose project namespace is exactly right for them.
+  ssh-host-keys:
+
   # Explicit `name:` keeps these outside the compose project namespace so
   # every box shares one copy instead of re-downloading crates per box.
   cargo-registry:

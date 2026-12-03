@@ -129,14 +129,25 @@ STATE=/run/devbox-idle
 # per interactive session, so count those too. ssm-document-worker is
 # deliberately NOT counted -- a RunShellScript is automation, not a person.
 # A `docker exec` needs no check of its own: it is always nested inside one of
-# these two. (Counting container processes cannot work anyway -- the box runs
-# `sleep infinity`, so it is never zero.)
+# these two. (Counting the box's processes wholesale cannot stand in for this
+# -- it runs `sleep infinity`, so it is never zero.)
 logins="$(who | wc -l)"
 sessions="$(pgrep -c -f ssm-session-worker || true)"
+# A Rex task submitted over ssh outlives the client that sent it -- that is the
+# point of submitting one -- so by the time it matters there is nobody attached
+# by any of the measures above: an ssh login into the CONTAINER has its own
+# utmp, and no ssm-session-worker is involved at all. Claude also spends most
+# of a task waiting on the API, so the load check below does not cover it
+# either, and the host would stop with the task still running. Container
+# processes are visible in the host's PID namespace, so count the agents
+# themselves. Deliberately NOT the Rex server: that one is up whenever the box
+# is, and counting it would mean the host never auto-stops again.
+agents="$(pgrep -c -x claude || true)"
 load="$(awk '{print int($1 * 100)}' /proc/loadavg)"
 
-# Busy if someone is attached, or the machine is doing real work.
-if [ "$logins" -gt 0 ] || [ "${sessions:-0}" -gt 0 ] || [ "$load" -gt 50 ]; then
+# Busy if someone is attached, an agent is working, or the machine is loaded.
+if [ "$logins" -gt 0 ] || [ "${sessions:-0}" -gt 0 ] \
+   || [ "${agents:-0}" -gt 0 ] || [ "$load" -gt 50 ]; then
   rm -f "$STATE"
   exit 0
 fi

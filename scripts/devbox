@@ -21,7 +21,10 @@ fi
 NAME="${DEVBOX_NAME:-lance-devbox}"
 IMAGE="${DEVBOX_IMAGE:-ghcr.io/westonpace/lance-weston-devbox:latest}"
 WORKSPACE="${DEVBOX_WORKSPACE:-./workspace}"
+SSH_PORT="${DEVBOX_SSH_PORT:-2222}"
+AUTHORIZED_KEYS="${DEVBOX_SSH_AUTHORIZED_KEYS:-./ssh/authorized_keys}"
 export DEVBOX_NAME="$NAME" DEVBOX_IMAGE="$IMAGE" DEVBOX_WORKSPACE="$WORKSPACE"
+export DEVBOX_SSH_PORT="$SSH_PORT" DEVBOX_SSH_AUTHORIZED_KEYS="$AUTHORIZED_KEYS"
 
 compose() { docker compose -p "$NAME" "$@"; }
 
@@ -45,6 +48,8 @@ usage: devbox <command> [args]
   DEVBOX_NAME=$NAME
   DEVBOX_WORKSPACE=$WORKSPACE
   DEVBOX_IMAGE=$IMAGE
+  DEVBOX_SSH_PORT=$SSH_PORT
+  DEVBOX_SSH_AUTHORIZED_KEYS=$AUTHORIZED_KEYS
 EOF
 }
 
@@ -59,8 +64,18 @@ case "$cmd" in
   pull)  docker pull "$IMAGE" ;;
   up)
     mkdir -p "$WORKSPACE"
+    # compose bind-mounts this file. Docker creates a *directory* for a missing
+    # bind source, which the entrypoint would then refuse as an empty key file
+    # -- and the next `up` could not fix it either. Create the file first.
+    mkdir -p "$(dirname "$AUTHORIZED_KEYS")"
+    [ -e "$AUTHORIZED_KEYS" ] || : > "$AUTHORIZED_KEYS"
     compose up -d
     echo "ready: scripts/devbox shell"
+    if [ -s "$AUTHORIZED_KEYS" ]; then
+      echo "ssh: port $SSH_PORT (keys from $AUTHORIZED_KEYS)"
+    else
+      echo "ssh: off -- add a public key to $AUTHORIZED_KEYS and re-run 'up'"
+    fi
     ;;
   stop)  compose stop ;;
   start) compose start ;;

@@ -82,8 +82,47 @@ jobs:
             buf --version
             docker --version
             claude --version
+            rex version
             mbx --version
             mbx doctor
             test "$(command -v cargo)" = /home/lance/.local/share/mbx/bin/cargo
             mbx settings get linker.default | grep -q "^mold@"
           '
+
+      # The entrypoint is what actually makes the box submittable, and none of
+      # it runs in a plain `docker run ... bash -lc`. Drive it end to end: a
+      # key goes in, a task comes back out over ssh.
+      - name: Smoke test ssh and rex
+        if: github.event_name != 'pull_request'
+        run: |
+          image="ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}"
+          ssh-keygen -q -t ed25519 -N '' -f /tmp/devbox_key
+
+          cid="$(docker run -d -p 2222:2222 \
+            -v /tmp/devbox_key.pub:/run/devbox/authorized_keys:ro "$image")"
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+
+          for _ in $(seq 30); do
+            docker logs "$cid" 2>&1 | grep -q 'sshd listening on 2222' && break
+            sleep 1
+          done
+          docker logs "$cid" 2>&1 | grep -q 'sshd listening on 2222'
+
+          ssh_box() {
+            ssh -p 2222 -i /tmp/devbox_key \
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o ConnectTimeout=10 lance@127.0.0.1 "$@"
+          }
+          for _ in $(seq 30); do ssh_box true 2>/dev/null && break; sleep 1; done
+
+          # The entrypoint's session is there, so `rex run` has a target.
+          ssh_box rex ls | grep -q "$(docker exec "$cid" hostname)"
+
+          # /etc/environment reached the ssh session: without it a task would
+          # run outside the mbx shim and miss the shared cache entirely.
+          test "$(ssh_box 'command -v cargo')" = /home/lance/.local/share/mbx/bin/cargo
+
+          # And a task submitted from outside actually runs inside the box.
+          ssh_box rex run --label ci --keep-open -- bash -lc "'echo task-ran'"
+          sleep 5
+          ssh_box rex capture -b ci --trim | grep -q task-ran
