@@ -1,6 +1,9 @@
-# The build context only needs the entrypoint; keep it tiny so `docker build`
+# The build context only needs the entrypoints; keep it tiny so `docker build`
 # does not ship the repo (or a stray ./workspace checkout) to the daemon.
+# This is an allowlist: anything a Dockerfile COPYs must be named here, or the
+# build fails with "not found" against an almost-empty context.
 *
 !scripts
 scripts/*
 !scripts/entrypoint.sh
+!scripts/runner-entrypoint.sh
