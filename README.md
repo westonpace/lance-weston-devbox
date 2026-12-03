@@ -111,9 +111,10 @@ What is shared and what is not:
   store. All are safe under concurrent access, and sharing them is the
   difference between downloading the crate index once and once per box — or,
   for mbx, between compiling a crate once and once per box.
-- **Not shared**: `/workspace`, and therefore each box's build outputs. Give
-  each box its own checkout. Disk, not CPU, is what this costs you — the
-  workspace has three separate Cargo trees (root, `python/`,
+- **Not shared**: `/workspace`, and each box's build outputs — the latter in
+  its own `~/.mbx/targets/$DEVBOX_NAME` subtree of the otherwise shared mbx
+  volume. Give each box its own checkout. Disk, not CPU, is what this costs
+  you — the workspace has three separate Cargo trees (root, `python/`,
   `java/lance-jni/`), each tens of GB with tests and benches built.
 
 Consider capping `CARGO_BUILD_JOBS` once several boxes build at once, so
@@ -140,16 +141,31 @@ Three paths matter, all set in [`compose.yml`](compose.yml):
 
 | | |
 |---|---|
-| `MBX_CACHE_DIR` | `~/.cache/mbx`, a shared Docker volume. The cached compilations every box reuses |
+| `MBX_CACHE_DIR` | `~/.mbx/store`, a shared Docker volume. The cached compilations every box reuses |
 | `MBX_SHIMS_DIR` | `~/.local/state/mbx-shims`, per container. Compiler shims are executables, not artifacts, and each box has its own mbx binary |
-| `MBX_TARGET_ROOT` | `/workspace/.mbx-targets`, per box. mbx replaces `target/` with a symlink into here |
+| `MBX_TARGET_ROOT` | `~/.mbx/targets/$DEVBOX_NAME`, per box. mbx replaces `target/` with a symlink into here |
 
 The per-box target root is not an accident. mbx keys a managed target
 directory by the checkout's path, and every box mounts its checkout at the same
 `/workspace` — one shared root would hand two boxes the same directory and let
-Cargo's lock serialise them. Keeping the workspace mount and Docker's volumes
-on one filesystem (both are on `/data` on the EC2 host) also lets a restore
-hard-link out of the store instead of copying gigabytes.
+Cargo's lock serialise them. Each box therefore gets its own subtree, named
+after `DEVBOX_NAME`.
+
+That both paths live under the single `~/.mbx` volume is also deliberate, and
+is what lets a restore hard-link out of the store instead of copying gigabytes.
+Being on one *filesystem* is not enough: `link(2)` compares vfsmounts before it
+ever looks at the device, so it returns `EXDEV` between two bind mounts of the
+same filesystem. Splitting the store and the targets across two mounts does not
+fail loudly — `mbx doctor` reports
+
+```
+warn  restore  cannot clone or link; every restored byte is copied
+```
+
+and every restore quietly becomes a byte copy, which also doubles what counts
+against `MBX_GC_MAX_TOTAL_SIZE` and so evicts the cache sooner. Note that the
+data volume is ext4, which has no reflink support, so hard-linking is the only
+no-copy path available; the `clone` half of that warning needs XFS or btrfs.
 
 `MBX_GC_MAX_TOTAL_SIZE` (default `50GiB`) is one budget covering the store, the
 managed targets and incremental state.
@@ -261,9 +277,10 @@ Sizing notes:
   point. Prefer the m-family over c-family: rustc's LTO link steps are
   memory-hungry, and more so with several boxes building at once.
 - **Storage**: a 500 GB gp3 data volume. Three Cargo trees per checkout, times
-  the number of boxes, is the driver. Keep the workspaces and Docker's
-  data-root on it together — `host/user-data.sh` already does — so mbx can
-  hard-link restores instead of copying them.
+  the number of boxes, is the driver. `host/user-data.sh` puts the workspaces
+  and Docker's data-root on it together. (What makes mbx hard-link rather than
+  copy a restore is the single `~/.mbx` volume, not this — see
+  [Rust build cache](#rust-build-cache).)
 - **Cache bucket**: an S3 bucket in the same region, with a lifecycle rule
   expiring objects after a few weeks. See
   [Rust build cache](#s3-as-the-shared-cache).
