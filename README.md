@@ -282,8 +282,21 @@ Authorize yourself, then bring the box up:
 cat ~/.ssh/id_ed25519.pub >> ssh/authorized_keys && scripts/devbox up
 ```
 
-`devbox up` says whether sshd came up and on which port. Then, from your
-machine:
+`devbox up` says whether sshd came up and on which port.
+
+Connect once with plain ssh before submitting anything:
+
+```bash
+ssh -p 2222 lance@<host>
+```
+
+Rex shells out to your own `ssh`, and an unknown host key is a question it
+cannot ask — a first `rex -S ssh://...` against a box you have never reached
+fails with `Host key verification failed` instead of prompting. One manual
+login settles it, and the box's key is kept in a volume, so it survives
+`devbox down` and image bumps.
+
+Then, from your machine:
 
 ```bash
 rex -S ssh://lance@<host>:2222 run --label nulls --cwd /workspace/lance -- claude -p "fix the null handling in take()"

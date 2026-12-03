@@ -80,12 +80,14 @@ start_sshd() {
     ssh-keygen -q -t ed25519 -N '' -f "${HOST_KEY_DIR}/ssh_host_ed25519_key"
   fi
 
+  # Absolute path, not `sshd`: it re-execs itself on each connection and
+  # refuses to start at all when it was not invoked with one.
   mkdir -p /run/sshd
-  if ! sshd -t -o "Port=${SSH_PORT}"; then
+  if ! /usr/sbin/sshd -t -o "Port=${SSH_PORT}"; then
     log "sshd config is invalid; not starting sshd"
     return 0
   fi
-  if sshd -o "Port=${SSH_PORT}"; then
+  if /usr/sbin/sshd -o "Port=${SSH_PORT}"; then
     log "sshd listening on ${SSH_PORT}"
   else
     log "sshd failed to start"
