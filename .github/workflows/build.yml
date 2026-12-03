@@ -79,6 +79,8 @@ jobs:
             protoc --version
             buf --version
             docker --version
+            claude --version
+            claude self-hosted-runner --help | grep -q -- --environment-secret-file
             mbx --version
             mbx doctor
             test "$(command -v cargo)" = /home/lance/.local/share/mbx/bin/cargo

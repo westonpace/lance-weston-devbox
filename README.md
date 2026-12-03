@@ -65,8 +65,10 @@ checkout survive it.
 | Linker | mold, pinned and fetched by mbx. See [Linker](#linker) |
 | Protos | `buf` |
 | Docker | client + compose plugin, pointed at the host's socket |
+| Claude Code | pinned (`CLAUDE_CODE_VERSION`), at `/usr/local/bin/claude`. A single static binary, no Node.js. Auto-update is off so an image digest names an exact version |
 
-The Rust version, the JDK set and the default JDK are build args:
+The Rust version, the JDK set, the default JDK and the Claude Code version are
+build args:
 
 ```bash
 scripts/devbox build --build-arg RUST_VERSION=1.99.0 --build-arg JDK_VERSIONS="17 21 25"

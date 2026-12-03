@@ -27,6 +27,11 @@ ARG MBX_VERSION=1.30.0
 # image build time, into the shared cache volume. It must be an exact version;
 # mbx rejects `latest`.
 ARG MOLD_VERSION=3.0.0
+# Claude Code. 2.1.224 is the floor for the `self-hosted-runner` subcommand;
+# below it the command silently prints general help instead. Build with
+# --build-arg CLAUDE_CODE_VERSION="$(curl -fsSL \
+#   https://downloads.claude.ai/claude-code-releases/stable)" to move it.
+ARG CLAUDE_CODE_VERSION=2.1.331
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -139,6 +144,39 @@ RUN set -eux; \
     install -m 0755 mbx /usr/local/bin/mbx; \
     cd /; rm -rf "$tmp"; \
     mbx --version
+
+# --- claude code ------------------------------------------------------------
+# A single static binary; no Node.js runtime is involved. Pulled straight from
+# the release bucket rather than through install.sh, because the installer
+# targets a per-user ~/.local and this wants one root-owned copy on PATH for
+# every user in the box.
+#
+# Each release publishes a manifest.json of per-platform SHA256s, so verify
+# against it the way the mbx install above checks SHA256SUMS. (The manifest
+# itself carries a detached GPG signature; checking that too would mean
+# trusting a key baked into this file, so it is left to whoever bumps the pin.)
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) platform=linux-x64 ;; \
+      arm64) platform=linux-arm64 ;; \
+      *) echo "unsupported architecture for claude code" >&2; exit 1 ;; \
+    esac; \
+    release="https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}"; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL -o "${tmp}/claude" "${release}/${platform}/claude"; \
+    curl -fsSL -o "${tmp}/manifest.json" "${release}/manifest.json"; \
+    cd "$tmp"; \
+    jq -r --arg p "$platform" '.platforms[$p].checksum + "  claude"' manifest.json \
+      | sha256sum --check --strict -; \
+    install -m 0755 claude /usr/local/bin/claude; \
+    cd /; rm -rf "$tmp"; \
+    claude --version; \
+    claude self-hosted-runner --help | grep -q -- --environment-secret-file
+
+# The pin above is the point: let the binary update itself and an image digest
+# would stop naming an exact Claude Code. It could not update in place anyway,
+# since /usr/local/bin is root-owned and the box runs as ${USERNAME}.
+ENV DISABLE_AUTOUPDATER=1
 
 # --- unprivileged user ------------------------------------------------------
 # Ubuntu 24.04 ships a default `ubuntu` account at uid 1000; reclaim it so the
