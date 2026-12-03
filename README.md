@@ -244,9 +244,16 @@ mbx prefetch build --workspace
 
 Keep the host dumb: a stock Ubuntu 24.04 AMI plus
 [`host/user-data.sh`](host/user-data.sh) in a Launch Template. It installs
-Docker, puts Docker's data-root on a second EBS volume, logs in to GHCR using
-a token read from SSM Parameter Store, and optionally installs an idle
-auto-stop timer.
+Docker, puts Docker's data-root *and* containerd's image store on a second EBS
+volume, logs in to GHCR using a token read from SSM Parameter Store, and
+optionally installs an idle auto-stop timer.
+
+Both halves are needed. Docker drives the containerd snapshotter, so image
+layers live under containerd's root, which `data-root` does not move; setting
+only `data-root` leaves the big volume holding little but Docker's volumes
+while images fill the root disk. The user data also orders both daemons after
+the mount with `RequiresMountsFor`, because a daemon that starts first creates
+its root on the root filesystem and the mount then hides it.
 
 Sizing notes:
 

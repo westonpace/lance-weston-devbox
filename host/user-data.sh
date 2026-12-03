@@ -56,11 +56,42 @@ if [ -b "$DATA_DEVICE" ]; then
     echo "UUID=$uuid $DATA_MOUNT ext4 defaults,nofail,discard 0 2" >> /etc/fstab
   mount -a
 
-  systemctl stop docker docker.socket || true
-  mkdir -p "$DATA_MOUNT/docker"
+  systemctl stop docker docker.socket containerd || true
+  mkdir -p "$DATA_MOUNT/docker" "$DATA_MOUNT/containerd"
   mkdir -p /etc/docker
   printf '{\n  "data-root": "%s/docker"\n}\n' "$DATA_MOUNT" > /etc/docker/daemon.json
+
+  # data-root alone does not move the images. Docker drives the containerd
+  # snapshotter now, and image layers live under containerd's own root, which
+  # data-root does not touch -- leaving the big volume holding little but
+  # Docker's volumes while images fill the root disk. containerd ships that
+  # key commented out, so rewrite it if it is there and prepend it if not; it
+  # is a top-level key, so line 1 is always before the first table.
+  mkdir -p /etc/containerd
+  [ -f /etc/containerd/config.toml ] || : > /etc/containerd/config.toml
+  if grep -qE '^[[:space:]]*#?[[:space:]]*root[[:space:]]*=' /etc/containerd/config.toml; then
+    sed -i -E "s|^[[:space:]]*#?[[:space:]]*root[[:space:]]*=.*|root = \"${DATA_MOUNT}/containerd\"|" \
+      /etc/containerd/config.toml
+  else
+    sed -i "1i root = \"${DATA_MOUNT}/containerd\"" /etc/containerd/config.toml
+  fi
+
+  # Neither daemon may start before the volume is mounted. Each creates its
+  # root if it is missing, so losing that race means writing to the root
+  # filesystem under the mountpoint and having the mount hide it afterwards --
+  # a daemon that looks correctly configured and still fills the wrong disk.
+  for unit in docker containerd; do
+    mkdir -p "/etc/systemd/system/${unit}.service.d"
+    printf '[Unit]\nRequiresMountsFor=%s\n' "$DATA_MOUNT" \
+      > "/etc/systemd/system/${unit}.service.d/10-data-mount.conf"
+  done
+  systemctl daemon-reload
+
+  systemctl start containerd
   systemctl start docker
+
+  # Fail the boot loudly rather than silently filling the root volume.
+  containerd config dump | grep -q "${DATA_MOUNT}/containerd"
 
   install -d -o ubuntu -g ubuntu "$DATA_MOUNT/workspace"
 fi
