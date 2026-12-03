@@ -74,7 +74,12 @@ if [ -n "$IDLE_SHUTDOWN_MINUTES" ]; then
 #!/usr/bin/env bash
 set -euo pipefail
 THRESHOLD_MINUTES="${1:-60}"
-STATE=/var/lib/devbox-idle
+# On tmpfs, so a boot always starts the idle clock at zero. Under /var/lib it
+# survived the stop it triggered, and the next boot read a timestamp from
+# before the stop, decided it had already been idle long enough, and shut the
+# instance down again at the timer's first tick -- ten minutes in, whatever
+# the machine was actually doing.
+STATE=/run/devbox-idle
 
 # `who` only sees what registers in utmp, which Session Manager does not: on
 # an SSM-only host (no ingress, which is how these are launched) it is always
