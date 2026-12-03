@@ -274,8 +274,28 @@ Sizing notes:
 
 Spin up and down with `aws ec2 start-instances` / `stop-instances`, or let the
 idle timer do it by setting `IDLE_SHUTDOWN_MINUTES` in the user data. The
-timer only fires when nobody is logged in *and* load is low, so an unattended
+timer only fires when nobody is attached *and* load is low, so an unattended
 build will not be stopped out from under you.
+
+"Attached" means an SSH login *or* an open Session Manager session. The two
+need separate checks: `who` reads utmp, which Session Manager never writes, so
+on an SSM-only host it reads empty even with someone at a prompt — the agent
+forks an `ssm-session-worker` per session instead, and that is what the timer
+counts. An automated `RunShellScript` is deliberately not counted, and a
+`docker exec` needs no check of its own because it is always nested inside an
+SSH login or an SSM session.
+
+One consequence: a session that dies abruptly rather than exiting cleanly
+(a dropped laptop, a broken pipe) stays `Active` as far as Session Manager is
+concerned, and its worker lives on, so the box keeps itself awake until SSM's
+own idle-session timeout reaps it. Erring that way round is deliberate — the
+failure it replaces was stopping the box while someone was working in it — but
+if you want the capacity back sooner, `aws ssm terminate-session` on the stale
+id does it:
+
+```bash
+aws ssm describe-sessions --state Active --query 'Sessions[].SessionId'
+```
 
 ### GHCR credentials
 
