@@ -397,25 +397,33 @@ aws ssm describe-sessions --state Active --query 'Sessions[].SessionId'
 ### SSH ingress
 
 These hosts are launched with no inbound rules — everything goes through
-Session Manager — so the security group has to allow the box's ssh port before
-a task can be submitted to it. Authorize your own address, not the world:
-sshd here takes keys only, but a port nobody else can reach is still the
-cheaper half of that.
+Session Manager — so reaching the box's ssh port takes a security group that
+allows it. There are two, both in `vpc-0b8d2e19be348a775` (us-west-2), and
+they differ by exactly one rule:
+
+| Group | Inbound |
+|---|---|
+| `devbox-sg` (`sg-0ee41daa60669ee3c`) | none |
+| `devbox-ssh-sg` (`sg-0d1068540c2c5cc89`) | TCP 2222 from one address |
+
+Launch with `devbox-ssh-sg` to submit tasks to the box; launch with
+`devbox-sg` for a box you only ever reach through Session Manager. Both allow
+all egress, and neither opens port 22 — the host's own sshd stays unreachable,
+and 2222 is the container's.
+
+The allowed address is one `/32`, so it goes stale when yours changes. To move
+it, authorize the new one and revoke the old:
 
 ```bash
-aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --query 'Reservations[].Instances[].SecurityGroups[].GroupId' --output text
+aws ec2 authorize-security-group-ingress --group-id sg-0d1068540c2c5cc89 --ip-permissions "IpProtocol=tcp,FromPort=2222,ToPort=2222,IpRanges=[{CidrIp=$(curl -fsS https://checkip.amazonaws.com)/32,Description=devbox ssh}]"
 ```
 
 ```bash
-aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --ip-permissions "IpProtocol=tcp,FromPort=2222,ToPort=2222,IpRanges=[{CidrIp=$(curl -fsS https://checkip.amazonaws.com)/32,Description=devbox-ssh}]"
+aws ec2 describe-security-group-rules --filters Name=group-id,Values=sg-0d1068540c2c5cc89 --query 'SecurityGroupRules[?!IsEgress].[SecurityGroupRuleId,CidrIpv4]' --output text
 ```
-
-Re-run it when your address changes, and revoke the old one with
-`revoke-security-group-ingress`.
 
 There is also the option of opening nothing at all. Session Manager forwards a
-port without any ingress rule, which keeps the host exactly as reachable as it
-is today:
+port without any ingress rule, which is what `devbox-sg` is for:
 
 ```bash
 aws ssm start-session --target "$INSTANCE_ID" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["2222"],"localPortNumber":["2222"]}'

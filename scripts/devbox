@@ -21,6 +21,7 @@ fi
 NAME="${DEVBOX_NAME:-lance-devbox}"
 IMAGE="${DEVBOX_IMAGE:-ghcr.io/westonpace/lance-weston-devbox:latest}"
 WORKSPACE="${DEVBOX_WORKSPACE:-./workspace}"
+BOX_USER="${DEVBOX_USER:-lance}"
 SSH_PORT="${DEVBOX_SSH_PORT:-2222}"
 AUTHORIZED_KEYS="${DEVBOX_SSH_AUTHORIZED_KEYS:-./ssh/authorized_keys}"
 export DEVBOX_NAME="$NAME" DEVBOX_IMAGE="$IMAGE" DEVBOX_WORKSPACE="$WORKSPACE"
@@ -80,8 +81,13 @@ case "$cmd" in
   stop)  compose stop ;;
   start) compose start ;;
   down)  compose down ;;
-  shell) docker exec -it -w /workspace "$NAME" bash -l ;;
-  exec)  docker exec -it -w /workspace "$NAME" "$@" ;;
+  # -u, because the image's USER is root so that the entrypoint can reconcile
+  # the Docker socket GID and start sshd -- but `docker exec` does not run the
+  # entrypoint, so without this a shell lands as root while ssh and the
+  # devcontainer both land as ${BOX_USER}. Use `sudo` inside the box for root;
+  # it is passwordless there.
+  shell) docker exec -it -u "$BOX_USER" -w /workspace "$NAME" bash -l ;;
+  exec)  docker exec -it -u "$BOX_USER" -w /workspace "$NAME" "$@" ;;
   ps)
     docker ps --filter 'label=com.docker.compose.service=devbox' \
       --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
