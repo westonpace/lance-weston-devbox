@@ -398,33 +398,13 @@ aws ssm describe-sessions --state Active --query 'Sessions[].SessionId'
 ### SSH ingress
 
 These hosts are launched with no inbound rules — everything goes through
-Session Manager — so reaching the box's ssh port takes a security group that
-allows it. There are two, both in `vpc-0b8d2e19be348a775` (us-west-2), and
-they differ by exactly one rule:
+Session Manager — and `devbox-sg` (`sg-0ee41daa60669ee3c`, in
+`vpc-0b8d2e19be348a775`, us-west-2) keeps it that way: all egress, no
+ingress. Reaching the container's sshd from outside therefore needs a group
+that allows TCP 2222, which does not exist today.
 
-| Group | Inbound |
-|---|---|
-| `devbox-sg` (`sg-0ee41daa60669ee3c`) | none |
-| `devbox-ssh-sg` (`sg-0d1068540c2c5cc89`) | TCP 2222 from one address |
-
-Launch with `devbox-ssh-sg` to submit tasks to the box; launch with
-`devbox-sg` for a box you only ever reach through Session Manager. Both allow
-all egress, and neither opens port 22 — the host's own sshd stays unreachable,
-and 2222 is the container's.
-
-The allowed address is one `/32`, so it goes stale when yours changes. To move
-it, authorize the new one and revoke the old:
-
-```bash
-aws ec2 authorize-security-group-ingress --group-id sg-0d1068540c2c5cc89 --ip-permissions "IpProtocol=tcp,FromPort=2222,ToPort=2222,IpRanges=[{CidrIp=$(curl -fsS https://checkip.amazonaws.com)/32,Description=devbox ssh}]"
-```
-
-```bash
-aws ec2 describe-security-group-rules --filters Name=group-id,Values=sg-0d1068540c2c5cc89 --query 'SecurityGroupRules[?!IsEgress].[SecurityGroupRuleId,CidrIpv4]' --output text
-```
-
-There is also the option of opening nothing at all. Session Manager forwards a
-port without any ingress rule, which is what `devbox-sg` is for:
+Session Manager will also forward the port with no ingress rule at all, which
+leaves the host exactly as reachable as it is now:
 
 ```bash
 aws ssm start-session --target "$INSTANCE_ID" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["2222"],"localPortNumber":["2222"]}'
