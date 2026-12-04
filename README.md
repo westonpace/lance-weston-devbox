@@ -212,9 +212,9 @@ On EC2, point the boxes at a bucket and they stop compiling what another box,
 or an earlier instance, already built:
 
 ```ini
-MBX_REMOTE_URL=s3://lance-build-cache/devbox
+MBX_REMOTE_URL=s3://lance-devbox-cache-054483968661-us-west-2/devbox
 MBX_REMOTE_NAMESPACE=lance
-MBX_REMOTE_S3_REGION=us-east-1
+MBX_REMOTE_S3_REGION=us-west-2
 ```
 
 in `.env`. Credentials are the instance role: mbx reads IMDSv2 itself and
@@ -222,8 +222,9 @@ refreshes before expiry, so a long build keeps its cache. Nothing is written to
 the host. Because the boxes use host networking, the instance's default
 metadata hop limit of 1 is not in the way.
 
-Give the instance role, for the bucket and the `<prefix>/<namespace>/` that
-`MBX_REMOTE_URL` and `MBX_REMOTE_NAMESPACE` select:
+`devbox-role` already carries this, as its inline `mbx-build-cache` policy —
+scoped to the `/devbox` prefix rather than to one namespace, so a second
+namespace needs no policy change:
 
 ```json
 {
@@ -231,10 +232,10 @@ Give the instance role, for the bucket and the `<prefix>/<namespace>/` that
   "Statement": [
     { "Effect": "Allow",
       "Action": ["s3:GetObject", "s3:PutObject"],
-      "Resource": "arn:aws:s3:::lance-build-cache/devbox/lance/*" },
+      "Resource": "arn:aws:s3:::lance-devbox-cache-054483968661-us-west-2/devbox/*" },
     { "Effect": "Allow",
       "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::lance-build-cache" }
+      "Resource": "arn:aws:s3:::lance-devbox-cache-054483968661-us-west-2" }
   ]
 }
 ```
@@ -442,9 +443,24 @@ package is private, the host needs a classic PAT with `read:packages`:
 aws ssm put-parameter --name /devbox/ghcr-token --type SecureString --value ghp_...
 ```
 
-Give the instance role `ssm:GetParameter` on that parameter and `kms:Decrypt`
-for its key. The token is read at boot rather than embedded in user data,
-which anything that can reach IMDS from the instance can read.
+The token is read at boot rather than embedded in user data, which anything
+that can reach IMDS from the instance can read.
+
+Two things are still missing for this path, and neither fails loudly — the
+boot tolerates an unreadable token and carries on, so the first sign is
+`docker pull` failing on a private image:
+
+- **The parameter does not exist yet** in us-west-2. The command above
+  creates it; the region has to match the instance's.
+- **`devbox-role` cannot decrypt it.** It has `ssm:GetParameter` (via
+  `AmazonSSMManagedInstanceCore`, which allows it on `*`) but no
+  `kms:Decrypt`, which a `SecureString` needs:
+
+```bash
+aws iam put-role-policy --role-name devbox-role --policy-name ghcr-token-decrypt --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringEquals":{"kms:ViaService":"ssm.us-west-2.amazonaws.com"}}}]}'
+```
+
+Neither is needed at all while the package is public.
 
 ## Building the image
 
