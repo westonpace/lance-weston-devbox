@@ -29,6 +29,27 @@ export DEVBOX_SSH_PORT="$SSH_PORT" DEVBOX_SSH_AUTHORIZED_KEYS="$AUTHORIZED_KEYS"
 
 compose() { docker compose -p "$NAME" "$@"; }
 
+# sshd is started by the entrypoint, which only runs when the container
+# starts. A key added to a box that is already up therefore does nothing until
+# it restarts -- so report what is actually listening, not what the file says.
+ssh_status() {
+  if [ ! -s "$AUTHORIZED_KEYS" ]; then
+    echo "ssh: off -- add a public key to $AUTHORIZED_KEYS, then 'devbox restart'"
+    return
+  fi
+  # The entrypoint has a host key to generate first, so give it a moment.
+  local i
+  for i in $(seq 10); do
+    if docker exec "$NAME" pgrep -x sshd >/dev/null 2>&1; then
+      echo "ssh: port $SSH_PORT (keys from $AUTHORIZED_KEYS)"
+      return
+    fi
+    sleep 1
+  done
+  echo "ssh: off -- $AUTHORIZED_KEYS has a key but sshd is not running."
+  echo "     'devbox restart' picks it up (this interrupts anything running)."
+}
+
 usage() {
   cat <<EOF
 usage: devbox <command> [args]
@@ -39,6 +60,7 @@ usage: devbox <command> [args]
   up                 Create and start the box (pulls if absent)
   stop               Stop the box, keeping its filesystem
   start              Start a stopped box
+  restart            Restart it, picking up a newly added ssh key
   down               Remove the box (shared caches survive; \$HOME does not)
   shell              Interactive shell in the box
   exec <cmd...>      Run a command in the box
@@ -72,14 +94,12 @@ case "$cmd" in
     [ -e "$AUTHORIZED_KEYS" ] || : > "$AUTHORIZED_KEYS"
     compose up -d
     echo "ready: scripts/devbox shell"
-    if [ -s "$AUTHORIZED_KEYS" ]; then
-      echo "ssh: port $SSH_PORT (keys from $AUTHORIZED_KEYS)"
-    else
-      echo "ssh: off -- add a public key to $AUTHORIZED_KEYS and re-run 'up'"
-    fi
+    ssh_status
     ;;
   stop)  compose stop ;;
-  start) compose start ;;
+  start) compose start; ssh_status ;;
+  # Restarting re-runs the entrypoint, which is what picks up a new key.
+  restart) compose restart; ssh_status ;;
   down)  compose down ;;
   # -u, because the image's USER is root so that the entrypoint can reconcile
   # the Docker socket GID and start sshd -- but `docker exec` does not run the
