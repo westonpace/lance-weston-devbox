@@ -29,6 +29,46 @@ export DEVBOX_SSH_PORT="$SSH_PORT" DEVBOX_SSH_AUTHORIZED_KEYS="$AUTHORIZED_KEYS"
 
 compose() { docker compose -p "$NAME" "$@"; }
 
+# A box with no key is a box nothing can be submitted to, and letting `up`
+# create an empty key file is what made that the silent default -- you got a
+# running box, no sshd, and a second trip to add the key and restart. So the
+# key is required up front, and the container's first start has it.
+#
+# DEVBOX_SSH=off opts out, for a box reached only by `devbox shell`.
+require_ssh_key() {
+  mkdir -p "$(dirname "$AUTHORIZED_KEYS")"
+
+  if [ "${DEVBOX_SSH:-on}" = off ]; then
+    # Something still has to exist for compose to bind-mount.
+    [ -e "$AUTHORIZED_KEYS" ] || : > "$AUTHORIZED_KEYS"
+    return
+  fi
+
+  if [ -n "${DEVBOX_SSH_PUBKEY:-}" ] && [ ! -s "$AUTHORIZED_KEYS" ]; then
+    printf '%s\n' "$DEVBOX_SSH_PUBKEY" > "$AUTHORIZED_KEYS"
+  fi
+
+  if [ ! -s "$AUTHORIZED_KEYS" ]; then
+    cat >&2 <<MSG
+devbox: no ssh key, so nothing could submit work to this box.
+
+  Give it one of:
+    cp ~/.ssh/jumpbox.pub $AUTHORIZED_KEYS
+    DEVBOX_SSH_PUBKEY="\$(cat ~/.ssh/jumpbox.pub)" scripts/devbox up
+
+  Or DEVBOX_SSH=off for a box you only reach with 'devbox shell'.
+MSG
+    exit 1
+  fi
+
+  # A private key here authorizes nobody and fails silently in sshd, and it
+  # is an easy paste to make when both halves are open in front of you.
+  if grep -q 'PRIVATE KEY' "$AUTHORIZED_KEYS"; then
+    echo "devbox: $AUTHORIZED_KEYS holds a PRIVATE key; it wants the .pub half" >&2
+    exit 1
+  fi
+}
+
 # sshd is started by the entrypoint, which only runs when the container
 # starts. A key added to a box that is already up therefore does nothing until
 # it restarts -- so report what is actually listening, not what the file says.
@@ -73,6 +113,8 @@ usage: devbox <command> [args]
   DEVBOX_IMAGE=$IMAGE
   DEVBOX_SSH_PORT=$SSH_PORT
   DEVBOX_SSH_AUTHORIZED_KEYS=$AUTHORIZED_KEYS
+  DEVBOX_SSH_PUBKEY        a key to write there if it is empty
+  DEVBOX_SSH=off           bring the box up with no sshd at all
 EOF
 }
 
@@ -87,11 +129,10 @@ case "$cmd" in
   pull)  docker pull "$IMAGE" ;;
   up)
     mkdir -p "$WORKSPACE"
-    # compose bind-mounts this file. Docker creates a *directory* for a missing
-    # bind source, which the entrypoint would then refuse as an empty key file
-    # -- and the next `up` could not fix it either. Create the file first.
-    mkdir -p "$(dirname "$AUTHORIZED_KEYS")"
-    [ -e "$AUTHORIZED_KEYS" ] || : > "$AUTHORIZED_KEYS"
+    # Also makes sure the file exists before compose bind-mounts it: Docker
+    # creates a *directory* for a missing bind source, which nothing later
+    # could fix.
+    require_ssh_key
     compose up -d
     echo "ready: scripts/devbox shell"
     ssh_status

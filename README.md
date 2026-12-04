@@ -33,8 +33,13 @@ cp .env.example .env && $EDITOR .env
 ```
 
 ```bash
-scripts/devbox up && scripts/devbox shell
+DEVBOX_SSH_PUBKEY="$(cat ~/.ssh/jumpbox.pub)" scripts/devbox up && scripts/devbox shell
 ```
+
+`up` wants a public key, because a box without one is a box nothing can
+submit work to — see [Submitting tasks](#submitting-tasks-to-the-box). Put it
+in `.env` to stop repeating it, or pass `DEVBOX_SSH=off` for a box you only
+ever reach with `devbox shell`.
 
 Then, once, inside the box:
 
@@ -280,17 +285,22 @@ CLI there; only the CLI is needed, and it is in the same package:
 curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --user
 ```
 
-Either way, the box needs the submitter's public key before it will start sshd
-at all:
+Either way, the box needs the submitter's public key, and `up` refuses to
+start without one — so the container's first start has the key and comes up
+with sshd already listening:
 
 ```bash
-cat ~/.ssh/jumpbox.pub >> ssh/authorized_keys && scripts/devbox up
+DEVBOX_SSH_PUBKEY="$(cat ~/.ssh/jumpbox.pub)" scripts/devbox up
 ```
 
-`devbox up` says whether sshd came up and on which port, by asking the
-container rather than by looking at the file. If the box was **already
-running** when you added the key, `up` is a no-op — only a container start
-runs the entrypoint that reads it — and it will tell you to
+That writes `ssh/authorized_keys` if it is empty; editing the file directly
+works the same way, and is how you authorize more than one key.
+`DEVBOX_SSH=off` brings up a box with no sshd at all.
+
+`up` then reports whether sshd is listening by asking the container, not by
+looking at the file. The one case that still needs a second step is
+**changing** the key on a box that is already running: only a container start
+runs the entrypoint that reads it, so `up` will tell you to
 `scripts/devbox restart`, which interrupts anything running on the box.
 
 Rex shells out to `ssh`, and an unknown host key is a question it cannot ask —
@@ -324,8 +334,8 @@ Worth knowing:
   not 22, and why a second box needs a second `DEVBOX_SSH_PORT`. It is also the
   port [`devbox-rex-sg`](#the-jumpbox) allows, and only from the jumpbox.
 - **Keys only.** Passwords and root logins are off, and `ssh/authorized_keys`
-  (git-ignored) is the whole access list. An empty file means no sshd at all,
-  which is the default until you put a key in it.
+  (git-ignored) is the whole access list. Emptying it and restarting revokes:
+  the entrypoint removes the copy it installed, and starts no sshd.
 - **Sessions do not survive `devbox down`.** `$HOME` is the container's
   writable layer by design, and the Rex server's state lives there. `stop` and
   `start` are fine; `down` is a clean slate. The ssh host key is kept in a
@@ -437,9 +447,14 @@ ssh-keygen -t ed25519 -f ~/.ssh/jumpbox -C jumpbox-to-devbox
 
 The private half goes on the jumpbox at `~/.ssh/jumpbox` (connect with Session
 Manager, `sudo -iu ubuntu`, and paste it — the motd repeats the command). The
-public half goes in the devbox checkout's `ssh/authorized_keys` before
-`scripts/devbox up` — or `scripts/devbox restart` if that box is already
-running. No key on the devbox means no sshd, so do this first.
+public half goes to the devbox, which will not start without it:
+
+```bash
+DEVBOX_SSH_PUBKEY="$(cat ~/.ssh/jumpbox.pub)" scripts/devbox up
+```
+
+On a devbox that is already running, `scripts/devbox restart` after writing
+the key is what picks it up.
 
 From the jumpbox, a devbox is addressable by private IP with no alias:
 
