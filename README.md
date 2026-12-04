@@ -287,7 +287,11 @@ at all:
 cat ~/.ssh/jumpbox.pub >> ssh/authorized_keys && scripts/devbox up
 ```
 
-`devbox up` says whether sshd came up and on which port.
+`devbox up` says whether sshd came up and on which port, by asking the
+container rather than by looking at the file. If the box was **already
+running** when you added the key, `up` is a no-op — only a container start
+runs the entrypoint that reads it — and it will tell you to
+`scripts/devbox restart`, which interrupts anything running on the box.
 
 Rex shells out to `ssh`, and an unknown host key is a question it cannot ask —
 a first `rex -S ssh://...` against a box you have never reached fails with
@@ -434,7 +438,8 @@ ssh-keygen -t ed25519 -f ~/.ssh/jumpbox -C jumpbox-to-devbox
 The private half goes on the jumpbox at `~/.ssh/jumpbox` (connect with Session
 Manager, `sudo -iu ubuntu`, and paste it — the motd repeats the command). The
 public half goes in the devbox checkout's `ssh/authorized_keys` before
-`scripts/devbox up`. No key on the devbox means no sshd, so do this first.
+`scripts/devbox up` — or `scripts/devbox restart` if that box is already
+running. No key on the devbox means no sshd, so do this first.
 
 From the jumpbox, a devbox is addressable by private IP with no alias:
 
