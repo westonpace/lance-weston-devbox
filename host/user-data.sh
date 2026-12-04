@@ -96,15 +96,20 @@ if [ -b "$DATA_DEVICE" ]; then
   install -d -o ubuntu -g ubuntu "$DATA_MOUNT/workspace"
 fi
 
-# ---- registry login --------------------------------------------------------
+# ---- registry login and image ----------------------------------------------
 # The token is read from SSM Parameter Store rather than embedded here: user
 # data is readable by anything that can reach IMDS from the instance.
+#
+# A missing or unreadable token is not fatal, and the pull is deliberately
+# NOT inside the login: while the package is public, an anonymous pull works
+# and a box that skipped it would sit there with no image at all, waiting to
+# download six gigabytes the first time someone wanted a shell.
 if token="$(aws ssm get-parameter --name "$GHCR_TOKEN_PARAM" --with-decryption \
             --query Parameter.Value --output text 2>/dev/null)"; then
   install -d -o ubuntu -g ubuntu /home/ubuntu/.docker
   echo "$token" | sudo -u ubuntu docker login ghcr.io -u "$GHCR_USER" --password-stdin
-  sudo -u ubuntu docker pull "$IMAGE" || true
 fi
+sudo -u ubuntu docker pull "$IMAGE" || true
 
 # ---- idle auto-stop --------------------------------------------------------
 # Guards on BOTH no interactive sessions and low load, so a long unattended
