@@ -59,16 +59,21 @@ prepare_runtime_dir() {
 }
 
 start_sshd() {
+  local home
+  home="$(getent passwd "$USERNAME" | cut -d: -f6)"
+
   # -f as well as -s: Docker creates a *directory* for a missing bind source,
   # and a directory is non-empty by this test, so -s alone would send a
   # directory into `install` below and take the whole container down with it.
   if [ ! -f "$AUTHORIZED_KEYS_SRC" ] || [ ! -s "$AUTHORIZED_KEYS_SRC" ]; then
+    # Drop any copy a previous start installed. $HOME is the writable layer
+    # and survives a restart, so emptying the key file would otherwise revoke
+    # nothing -- it would only stop sshd from being started by this script.
+    rm -f "${home}/.ssh/authorized_keys"
     log "no authorized keys at ${AUTHORIZED_KEYS_SRC}; not starting sshd"
     return 0
   fi
 
-  local home
-  home="$(getent passwd "$USERNAME" | cut -d: -f6)"
   install -d -o "$USERNAME" -g "$USERNAME" -m 0700 "${home}/.ssh"
   install -o "$USERNAME" -g "$USERNAME" -m 0600 \
     "$AUTHORIZED_KEYS_SRC" "${home}/.ssh/authorized_keys"
