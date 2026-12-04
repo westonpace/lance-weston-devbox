@@ -15,6 +15,7 @@ compose.yml                  how a box runs (mounts, caches, networking)
 scripts/devbox               build / push / up / shell / down
 scripts/entrypoint.sh        Docker socket GID, sshd, the Rex server, privileges
 host/user-data.sh            EC2 Launch Template user data for the host
+host/jumpbox-user-data.sh    ... and for the jumpbox tasks are submitted from
 .devcontainer/               VS Code / Dev Containers attach
 .github/workflows/build.yml  builds and pushes to ghcr.io on every push to main
 ```
@@ -270,34 +271,38 @@ its own, so a Claude task can be handed to it from anywhere and keep running
 after you disconnect. Workers report back through GitHub, so nothing here
 depends on reading a pane afterwards.
 
-Install Rex on the machine you submit from — only the CLI is needed, and it is
-in the same package:
+Where you submit from depends on where the box runs. On EC2 it is the
+jumpbox, which comes up with the Rex CLI and an ssh config already in place —
+see [The jumpbox](#the-jumpbox). For a box on your own machine, install the
+CLI there; only the CLI is needed, and it is in the same package:
 
 ```bash
 curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --user
 ```
 
-Authorize yourself, then bring the box up:
+Either way, the box needs the submitter's public key before it will start sshd
+at all:
 
 ```bash
-cat ~/.ssh/id_ed25519.pub >> ssh/authorized_keys && scripts/devbox up
+cat ~/.ssh/jumpbox.pub >> ssh/authorized_keys && scripts/devbox up
 ```
 
 `devbox up` says whether sshd came up and on which port.
 
-Connect once with plain ssh before submitting anything:
+Rex shells out to `ssh`, and an unknown host key is a question it cannot ask —
+a first `rex -S ssh://...` against a box you have never reached fails with
+`Host key verification failed` instead of prompting. The jumpbox's ssh config
+sets `accept-new` and settles this on its own; from your own machine, connect
+once with plain ssh first:
 
 ```bash
 ssh -p 2222 lance@<host>
 ```
 
-Rex shells out to your own `ssh`, and an unknown host key is a question it
-cannot ask — a first `rex -S ssh://...` against a box you have never reached
-fails with `Host key verification failed` instead of prompting. One manual
-login settles it, and the box's key is kept in a volume, so it survives
-`devbox down` and image bumps.
+The box's host key is kept in a volume either way, so it survives `devbox
+down` and image bumps.
 
-Then, from your machine:
+Then:
 
 ```bash
 rex -S ssh://lance@<host>:2222 run --label nulls --cwd /workspace/lance -- claude -p "fix the null handling in take()"
@@ -313,7 +318,7 @@ Worth knowing:
 - **The port is a host port.** The box uses `network_mode: host`, so the
   container's sshd binds the host's port directly — which is why it is 2222 and
   not 22, and why a second box needs a second `DEVBOX_SSH_PORT`. It is also the
-  port the [security group](#ssh-ingress) has to allow.
+  port [`devbox-rex-sg`](#the-jumpbox) allows, and only from the jumpbox.
 - **Keys only.** Passwords and root logins are off, and `ssh/authorized_keys`
   (git-ignored) is the whole access list. An empty file means no sshd at all,
   which is the default until you put a key in it.
@@ -395,24 +400,57 @@ id does it:
 aws ssm describe-sessions --state Active --query 'Sessions[].SessionId'
 ```
 
-### SSH ingress
+### The jumpbox
 
-These hosts are launched with no inbound rules — everything goes through
-Session Manager — and `devbox-sg` (`sg-0ee41daa60669ee3c`, in
-`vpc-0b8d2e19be348a775`, us-west-2) keeps it that way: all egress, no
-ingress. Reaching the container's sshd from outside therefore needs a group
-that allows TCP 2222, which does not exist today.
+Nothing listens to the internet. You reach a **jumpbox** over Session Manager,
+and the jumpbox is the only thing a devbox accepts ssh from — expressed as a
+security group reference rather than an address, so there is no CIDR to keep
+current and nothing to leak if one changes:
 
-Session Manager will also forward the port with no ingress rule at all, which
-leaves the host exactly as reachable as it is now:
+| Group | Inbound | For |
+|---|---|---|
+| `jumpbox-sg` (`sg-0023b3a815c6a494f`) | none | the jumpbox |
+| `devbox-rex-sg` (`sg-04edbd78aa868619d`) | TCP 2222 **from `jumpbox-sg`** | a devbox that takes submissions |
+| `devbox-sg` (`sg-0ee41daa60669ee3c`) | none | a devbox reached only over SSM |
+
+All three allow all egress and live in `vpc-0b8d2e19be348a775` (us-west-2,
+the default VPC, `172.31.0.0/16`). Its subnets assign public IPs, which is how
+Session Manager reaches both machines without a NAT gateway or VPC endpoint —
+a public IP is not a reachable ssh port, because no group allows one.
+
+Launch the jumpbox from [`host/jumpbox-user-data.sh`](host/jumpbox-user-data.sh)
+with `jumpbox-sg` and an instance profile carrying
+`AmazonSSMManagedInstanceCore` (`devbox-role` has it). `t4g.small` is plenty:
+it installs the Rex CLI, pinned to the same release the devbox image runs, and
+an ssh config for reaching boxes in this VPC. It installs no Docker and builds
+nothing.
+
+Then wire the two together with a keypair you generate:
 
 ```bash
-aws ssm start-session --target "$INSTANCE_ID" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["2222"],"localPortNumber":["2222"]}'
+ssh-keygen -t ed25519 -f ~/.ssh/jumpbox -C jumpbox-to-devbox
 ```
 
-Tasks then go to `rex -S ssh://lance@127.0.0.1:2222` while that session is up.
-It costs a foreground process on your machine, which is the trade against an
-open port.
+The private half goes on the jumpbox at `~/.ssh/jumpbox` (connect with Session
+Manager, `sudo -iu ubuntu`, and paste it — the motd repeats the command). The
+public half goes in the devbox checkout's `ssh/authorized_keys` before
+`scripts/devbox up`. No key on the devbox means no sshd, so do this first.
+
+From the jumpbox, a devbox is addressable by private IP with no alias:
+
+```bash
+rex -S ssh://172.31.x.y run --cwd /workspace/lance -- claude -p "fix the null handling in take()"
+```
+
+Two notes on the ssh config it writes:
+
+- **`StrictHostKeyChecking accept-new`.** Rex shells out to ssh and cannot
+  answer a host key prompt, so an unknown key would fail the first submission
+  rather than ask. Accepting new keys automatically is narrow here — only this
+  security group can reach 2222 at all — and a *changed* key still stops
+  everything, which is the case that matters once a box is known.
+- **Add `Host devbox-<name>` aliases** as you launch boxes, so a submission
+  names a box rather than an address that changes when it stops and starts.
 
 ### GHCR credentials
 
